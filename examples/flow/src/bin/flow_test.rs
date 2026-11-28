@@ -28,6 +28,7 @@ use flow::flow_table::{FlowTable, InstallError};
 use flow::model;
 
 use flow::features::conn_features::{ConnFeatures, ConnInvariants};
+use flow::features::conn_hash_key;
 use flow::features::tls_features::TlsFeatures;
 
 static TCP_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -281,7 +282,7 @@ impl TlsOffload {
         }
 
         let is_elephant = if *USE_MODEL.get().unwrap_or(&false) {
-            let conn_hash = conn.five_tuple.conn_hash();
+            let conn_hash = conn_hash_key::conn_hash(&conn.five_tuple);
             let first_seen_ts = conn
                 .first_seen_wall
                 .duration_since(std::time::SystemTime::UNIX_EPOCH)
@@ -391,6 +392,7 @@ fn main() {
     if args.show_args {
         println!("{args:#?}");
     }
+    conn_hash_key::init();
 
     for proto in [Protocol::Tls, Protocol::Ssh, Protocol::Quic, Protocol::MaybeQuic] {
         STATS[proto].enabled.store(true, Ordering::Relaxed);

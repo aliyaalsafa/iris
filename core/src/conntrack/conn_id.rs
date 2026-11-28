@@ -12,6 +12,8 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddr::V4, SocketAddr::V6};
 
 use serde::Serialize;
+use siphasher::sip::SipHasher13;
+use std::hash::Hasher;
 
 /// Connection 5-tuple.
 ///
@@ -42,23 +44,14 @@ impl FiveTuple {
         ConnId::new(self.orig, self.resp, self.proto)
     }
 
-    /// Non-bucketed u64 hash of the canonicalized five-tuple.
+    /// Non-bucketed u64 hash of the canonicalized five-tuple, keyed SipHash-1-3.
     ///
     /// Paired downstream with `first_seen_ts` to form
     /// the composite connection key; `conn_hash` alone is NOT unique.
-    pub fn conn_hash(&self) -> u64 {
-        const FNV_OFFSET: u64 = 0xcbf29ce484222325;
-        const FNV_PRIME: u64 = 0x100000001b3;
-
-        #[inline]
-        fn mix(mut h: u64, v: u64) -> u64 {
-            for byte in v.to_le_bytes() {
-                h ^= byte as u64;
-                h = h.wrapping_mul(FNV_PRIME);
-            }
-            h
-        }
-
+    ///
+    /// Keyed so a stored hash cannot be matched against guessed tuples: with
+    /// the /24s, ports and protocol known, an unkeyed hash falls to 2^16 guesses.
+    pub fn conn_hash(&self, key: &ConnHashKey) -> u64 {
         #[inline]
         fn hash_sockaddr(sa: SocketAddr) -> u64 {
             let ip: u64 = match sa {
@@ -75,11 +68,11 @@ impl FiveTuple {
             cmp::max(self.orig, self.resp),
             cmp::min(self.orig, self.resp),
         );
-        let mut h = FNV_OFFSET;
-        h = mix(h, hash_sockaddr(hi));
-        h = mix(h, hash_sockaddr(lo));
-        h = mix(h, self.proto as u64);
-        h
+        let mut h = SipHasher13::new_with_keys(key.k0, key.k1);
+        h.write_u64(hash_sockaddr(hi));
+        h.write_u64(hash_sockaddr(lo));
+        h.write_u64(self.proto as u64);
+        h.finish()
     }
 
     /// Utility for returning a string representation of the dst. subnet
@@ -169,5 +162,36 @@ impl fmt::Display for ConnId {
         write!(f, "{}", self.1)?;
         write!(f, " protocol {}", self.2)?;
         Ok(())
+    }
+}
+
+/// 128-bit secret key for [`FiveTuple::conn_hash`].
+///
+/// Drawn at random in memory and never written anywhere, so hashes are
+/// comparable only within one process and nobody, operator included, can
+/// later test guessed tuples against them.
+#[derive(Clone, Copy)]
+pub struct ConnHashKey {
+    k0: u64,
+    k1: u64,
+}
+
+impl ConnHashKey {
+    /// A fresh key from the OS RNG.
+    pub fn random() -> std::io::Result<Self> {
+        use std::io::Read;
+        let mut b = [0u8; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+        Ok(ConnHashKey {
+            k0: u64::from_le_bytes(b[..8].try_into().unwrap()),
+            k1: u64::from_le_bytes(b[8..].try_into().unwrap()),
+        })
+    }
+}
+
+// Never print the key, even in debug output.
+impl fmt::Debug for ConnHashKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConnHashKey(<redacted>)")
     }
 }

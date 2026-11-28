@@ -12,6 +12,7 @@ use iris_datatypes::conn_fts::InterArrivals;
 use iris_datatypes::{ConnRecord, TlsHandshake};
 
 use flow::features::conn_features::{ConnFeatures, ConnInvariants};
+use flow::features::conn_hash_key;
 use flow::features::tls_features::TlsFeatures;
 use flow::output::{self, FinalLabel, Snapshot, TraceRecord};
 
@@ -101,9 +102,12 @@ impl StreamingCallback for PrefixSweep {
 impl PrefixSweep {
     #[inline]
     fn conn_key(&mut self, conn: &ConnRecord) -> (u64, u64) {
-        *self
-            .key
-            .get_or_insert_with(|| (conn.five_tuple.conn_hash(), conn.first_seen_epoch_micros()))
+        *self.key.get_or_insert_with(|| {
+            (
+                conn_hash_key::conn_hash(&conn.five_tuple),
+                conn.first_seen_epoch_micros(),
+            )
+        })
     }
 
     fn record_trace(&mut self, conn: &ConnRecord, core_id: &CoreId) {
@@ -188,6 +192,7 @@ impl PrefixSweep {
 #[iris_end_macros]
 fn main() {
     let args = Args::parse();
+    conn_hash_key::init();
     TRACE_ENABLED.store(args.trace, Ordering::Relaxed);
     DEPTHS
         .set(
