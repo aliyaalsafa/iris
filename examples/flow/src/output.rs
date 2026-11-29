@@ -31,6 +31,16 @@ fn out_path(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// Writes `contents` to `name` in the output dir, next to the shards.
+pub fn write_sidecar(name: &str, contents: &str) -> std::io::Result<PathBuf> {
+    let path = out_path(name);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, contents)?;
+    Ok(path)
+}
+
 pub fn init_writer(cores: Vec<CoreId>, trace: bool) {
     println!(
         "Writing parquet to {} (trace {})",

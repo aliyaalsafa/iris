@@ -2,6 +2,8 @@ use iris_datatypes::ConnRecord;
 use iris_datatypes::conn_fts::InterArrivals;
 use iris_datatypes::connection::{HIST_ACK, HIST_DATA, HIST_FIN, HIST_RST, HIST_SYN, HIST_SYNACK};
 use serde::Serialize;
+
+use crate::features::vlan_area;
 use std::time::SystemTime;
 
 fn ip_to_prefix(ip: &std::net::IpAddr) -> u64 {
@@ -26,6 +28,8 @@ pub struct ConnInvariants {
     pub first_seen_ts: u64,
     pub src_ip_subn: u64,
     pub dst_ip_subn: u64,
+    pub src_vlan_area: u8,
+    pub dst_vlan_area: u8,
     pub src_port: u16,
     pub dst_port: u16,
     pub protocol: usize,
@@ -33,11 +37,14 @@ pub struct ConnInvariants {
 
 impl ConnInvariants {
     pub fn from_conn(conn: &ConnRecord, conn_hash: u64, first_seen_ts: u64) -> Self {
+        let (src_vlan_area, dst_vlan_area) = vlan_area::lookup_pair(conn);
         Self {
             conn_hash,
             first_seen_ts,
             src_ip_subn: ip_to_prefix(&conn.five_tuple.orig.ip()),
             dst_ip_subn: ip_to_prefix(&conn.five_tuple.resp.ip()),
+            src_vlan_area,
+            dst_vlan_area,
             src_port: conn.five_tuple.orig.port(),
             dst_port: conn.five_tuple.resp.port(),
             protocol: conn.five_tuple.proto,
@@ -55,6 +62,8 @@ pub struct ConnFeatures {
 
     pub src_ip_subn: u64, // source IP address, masked to /24 (IPv4) or /48 (IPv6)
     pub dst_ip_subn: u64, // destination IP address, masked to /24 (IPv4) or /48 (IPv6)
+    pub src_vlan_area: u8, // VLAN area id of the source's full IP (vlan_areas.json), 0 if unlisted
+    pub dst_vlan_area: u8, // VLAN area id of the destination's full IP, 0 if unlisted
     pub src_port: u16,    // source port
     pub dst_port: u16,    // destination port
     pub protocol: usize,  // IP protocol number (6=TCP, 17=UDP)
@@ -168,6 +177,8 @@ impl ConnFeatures {
             pkt_snapshot: pkt_count,
             src_ip_subn: inv.src_ip_subn,
             dst_ip_subn: inv.dst_ip_subn,
+            src_vlan_area: inv.src_vlan_area,
+            dst_vlan_area: inv.dst_vlan_area,
             src_port: inv.src_port,
             dst_port: inv.dst_port,
             protocol: inv.protocol,

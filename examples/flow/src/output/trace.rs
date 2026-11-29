@@ -17,6 +17,8 @@ pub struct TraceRecord {
     pub snapshot_ts: u64,      // per-packet arrival, us since UNIX_EPOCH
     pub cumulative_payload_bytes: u64, // orig+resp payload bytes through this packet
     pub cumulative_packet_bytes: u64, // orig+resp packet bytes through this packet
+    pub src_vlan_area: u8,     // VLAN area id of the source (vlan_areas.json), 0 if unlisted
+    pub dst_vlan_area: u8,     // VLAN area id of the destination, 0 if unlisted
 }
 
 /// No-op unless `init_writer` was called with `trace = true`.

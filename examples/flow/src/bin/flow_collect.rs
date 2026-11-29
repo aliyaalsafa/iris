@@ -14,6 +14,7 @@ use iris_datatypes::{ConnRecord, TlsHandshake};
 use flow::features::conn_features::{ConnFeatures, ConnInvariants};
 use flow::features::conn_hash_key;
 use flow::features::tls_features::TlsFeatures;
+use flow::features::vlan_area::{self, VlanAreas};
 use flow::output::{self, FinalLabel, Snapshot, TraceRecord};
 
 const TRACE_BATCH_N: usize = 64;
@@ -60,6 +61,12 @@ struct Args {
     #[clap(long, value_delimiter = ',', default_value = "1,2,4,8,16,32,64,128,256",
            value_parser = clap::value_parser!(u64).range(1..))]
     depths: Vec<u64>,
+
+    /// CSV of subnets with `Subnet Number` (CIDR) and `VLAN Area` columns.
+    /// Tags each flow's endpoints with their area id (src/dst_vlan_area) and
+    /// writes the id -> name map to vlan_areas.json. Without it both are 0.
+    #[clap(long, value_parser, value_name = "FILE")]
+    vlan_areas: Option<PathBuf>,
 }
 
 #[inline]
@@ -77,7 +84,16 @@ struct PrefixSweep {
     tls: Option<Arc<TlsFeatures>>,
     inv: Option<ConnInvariants>,
     trace_batch: Vec<TraceRecord>,
-    key: Option<(u64, u64)>,
+    key: Option<FlowKey>,
+}
+
+/// Per-connection values every trace row repeats.
+#[derive(Clone, Copy, Debug)]
+struct FlowKey {
+    conn_hash: u64,
+    first_seen_ts: u64,
+    src_vlan_area: u8,
+    dst_vlan_area: u8,
 }
 
 impl StreamingCallback for PrefixSweep {
@@ -101,23 +117,28 @@ impl StreamingCallback for PrefixSweep {
 
 impl PrefixSweep {
     #[inline]
-    fn conn_key(&mut self, conn: &ConnRecord) -> (u64, u64) {
+    fn conn_key(&mut self, conn: &ConnRecord) -> FlowKey {
         *self.key.get_or_insert_with(|| {
-            (
-                conn_hash_key::conn_hash(&conn.five_tuple),
-                conn.first_seen_epoch_micros(),
-            )
+            let (src_vlan_area, dst_vlan_area) = vlan_area::lookup_pair(conn);
+            FlowKey {
+                conn_hash: conn_hash_key::conn_hash(&conn.five_tuple),
+                first_seen_ts: conn.first_seen_epoch_micros(),
+                src_vlan_area,
+                dst_vlan_area,
+            }
         })
     }
 
     fn record_trace(&mut self, conn: &ConnRecord, core_id: &CoreId) {
-        let (conn_hash, first_seen_ts) = self.conn_key(conn);
+        let k = self.conn_key(conn);
         self.trace_batch.push(TraceRecord {
-            conn_hash,
-            first_seen_ts,
+            conn_hash: k.conn_hash,
+            first_seen_ts: k.first_seen_ts,
             snapshot_ts: packet_wall_ts_us(conn),
             cumulative_payload_bytes: conn.total_payload_bytes(),
             cumulative_packet_bytes: conn.total_pkt_bytes(),
+            src_vlan_area: k.src_vlan_area,
+            dst_vlan_area: k.dst_vlan_area,
         });
         if self.trace_batch.len() >= TRACE_BATCH_N {
             let full = std::mem::replace(&mut self.trace_batch, Vec::with_capacity(TRACE_BATCH_N));
@@ -137,13 +158,13 @@ impl PrefixSweep {
         if self.tls.is_none() {
             self.tls = TlsFeatures::from_tls(tls).map(Arc::new);
         }
-        let (conn_hash, first_seen_ts) = self.conn_key(conn);
+        let k = self.conn_key(conn);
         let Some(tls_features) = &self.tls else {
             return;
         };
         let inv = self
             .inv
-            .get_or_insert_with(|| ConnInvariants::from_conn(conn, conn_hash, first_seen_ts));
+            .get_or_insert_with(|| ConnInvariants::from_conn(conn, k.conn_hash, k.first_seen_ts));
         while let Some(&depth) = depths().get(self.next_depth_i).filter(|&&d| d <= pkts) {
             if let Some(cf) = ConnFeatures::from_conn_at(conn, iat, depth, inv) {
                 self.snapshots.push(Snapshot {
@@ -207,6 +228,15 @@ fn main() {
     println!("Stream-1 snapshot depths: {:?}", depths());
     if let Some(dir) = args.out_dir {
         output::set_out_dir(dir);
+    }
+    if let Some(path) = &args.vlan_areas {
+        let areas = VlanAreas::load(path).unwrap_or_else(|e| panic!("--vlan-areas: {e}"));
+        let json = serde_json::to_string_pretty(&areas.id_names()).expect("area map to json");
+        match output::write_sidecar("vlan_areas.json", &json) {
+            Ok(p) => println!("Wrote VLAN area ids to {}", p.display()),
+            Err(e) => panic!("writing vlan_areas.json: {e}"),
+        }
+        vlan_area::init(areas);
     }
 
     let config = load_config(args.config.to_str().expect("Invalid config path"));
